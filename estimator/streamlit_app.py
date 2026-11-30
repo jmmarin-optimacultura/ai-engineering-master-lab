@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from app.config import get_settings
 from app.context.examples import select_examples
+from app.schemas.estimation import EstimationRequest
 from app.services.llm_service import DEFAULT_MAX_TOKENS, LLMServiceError, build_system_prompt
 
 try:
@@ -37,6 +38,35 @@ TRUNCATED_NOTE = (
     "\n\n⚠️ **Estimación truncada:** el modelo alcanzó el límite de "
     f"{DEFAULT_MAX_TOKENS} tokens y pueden faltar secciones (por ejemplo, los totales)."
 )
+
+# The endpoint has no upper bound, so the UI sets its own: about 25k tokens,
+# enough for a 1.5-2 hour meeting, and it stops an accidental huge paste.
+MAX_TRANSCRIPTION_CHARS = 100_000
+
+
+def validate_transcription(text: str) -> str | None:
+    """Return a message for the user if the text should not be sent, or None if it is valid.
+
+    The minimum length comes from the endpoint's EstimationRequest schema, so the UI
+    and the API accept the same transcriptions.
+    """
+    text = text.strip()
+    if len(text) > MAX_TRANSCRIPTION_CHARS:
+        return (
+            f"La transcripción tiene {len(text):_} caracteres y el máximo es "
+            f"{MAX_TRANSCRIPTION_CHARS:_}. Recórtala o divídela antes de enviarla."
+        ).replace("_", ".")  # Spanish thousands separator
+    try:
+        EstimationRequest(transcription=text)
+    except ValidationError as exc:
+        error = exc.errors()[0]
+        if error["type"] == "string_too_short":
+            return (
+                f"La transcripción es demasiado corta ({len(text)} caracteres). Pega al "
+                f"menos {error['ctx']['min_length']} caracteres de la reunión."
+            )
+        return "La transcripción no es válida."
+    return None
 
 
 def stream_estimation(transcription: str, metrics: dict) -> Iterator[str]:
@@ -112,7 +142,11 @@ for message in st.session_state.messages:
         st.markdown(message["content"])
 
 prompt = st.chat_input("Pega aquí la transcripción de la reunión")
-if prompt:
+input_error = validate_transcription(prompt) if prompt else None
+if input_error:
+    # Not added to the history and not sent to the model: it costs no tokens.
+    st.warning(input_error)
+elif prompt:
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)

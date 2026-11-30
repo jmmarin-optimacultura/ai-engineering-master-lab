@@ -74,6 +74,7 @@ Se abre en [http://localhost:8501](http://localhost:8501).
 - **No necesita la API en marcha.** Llama al LLM directamente con el mismo system prompt que el endpoint `POST /api/v1/estimate`.
 - **Proveedor y modelo:** se eligen con `LLM_PROVIDER` y `LLM_MODEL` en `.env`. Si los cambias, reinicia Streamlit (Ctrl+C y volver a lanzarlo): la configuracion se carga una sola vez por proceso y recargar la pagina no basta.
 - **Configuracion invalida:** si falta la API key del proveedor elegido, la app muestra el error y no abre el chat.
+- **Limites de la transcripcion:** minimo 50 caracteres (la misma regla que el endpoint) y maximo 100.000. Fuera de esos limites se muestra un aviso y no se llama al modelo.
 - **Cada mensaje se estima por separado:** el historial se muestra en pantalla, pero al modelo solo se le envia la ultima transcripcion. Recargar la pagina borra el historial.
 - **Barra lateral:** muestra el system prompt activo, los ejemplos CAG inyectados y las metricas de la ultima estimacion (modelo, tokens, tiempos y motivo de fin).
 
