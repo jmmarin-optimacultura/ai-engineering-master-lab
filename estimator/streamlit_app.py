@@ -1,3 +1,4 @@
+import time
 from collections.abc import Iterator
 
 import anthropic
@@ -6,6 +7,7 @@ import streamlit as st
 from pydantic import ValidationError
 
 from app.config import get_settings
+from app.context.examples import select_examples
 from app.services.llm_service import DEFAULT_MAX_TOKENS, LLMServiceError, build_system_prompt
 
 try:
@@ -16,11 +18,21 @@ except ValidationError as exc:
 
 st.title("Estimador de proyectos de software")
 
+# Same defaults as the CAG endpoint. Built once so the sidebar shows exactly
+# the prompt and examples that are sent to the model.
+NUM_EXAMPLES = 3
+SYSTEM_PROMPT = build_system_prompt(num_examples=NUM_EXAMPLES)
+CAG_EXAMPLES = select_examples(NUM_EXAMPLES)
 
-def stream_estimation(transcription: str) -> Iterator[str]:
+
+def stream_estimation(transcription: str, metrics: dict) -> Iterator[str]:
+    """Yield the estimation text chunk by chunk.
+
+    When the stream finishes, `metrics` holds the model and the token usage.
+    """
     settings = get_settings()
-    system_prompt = build_system_prompt()
     model = settings.LLM_MODEL
+    metrics.update(provider=settings.LLM_PROVIDER, model=model)
 
     try:
         if settings.LLM_PROVIDER == "openai":
@@ -28,13 +40,22 @@ def stream_estimation(transcription: str) -> Iterator[str]:
             stream = client.chat.completions.create(
                 model=model,
                 messages=[
-                    {"role": "system", "content": system_prompt},
+                    {"role": "system", "content": SYSTEM_PROMPT},
                     {"role": "user", "content": transcription},
                 ],
                 max_tokens=DEFAULT_MAX_TOKENS,
                 stream=True,
+                # Without this, OpenAI does not report token usage when streaming.
+                stream_options={"include_usage": True},
             )
             for chunk in stream:
+                # The final usage chunk arrives with an empty `choices` list.
+                if chunk.usage is not None:
+                    metrics["input_tokens"] = chunk.usage.prompt_tokens
+                    metrics["output_tokens"] = chunk.usage.completion_tokens
+                if not chunk.choices:
+                    continue
+                metrics["model"] = chunk.model
                 content = chunk.choices[0].delta.content
                 if content is not None:
                     yield content
@@ -43,10 +64,16 @@ def stream_estimation(transcription: str) -> Iterator[str]:
             with client.messages.stream(
                 model=model,
                 max_tokens=DEFAULT_MAX_TOKENS,
-                system=system_prompt,
+                system=SYSTEM_PROMPT,
                 messages=[{"role": "user", "content": transcription}],
             ) as stream:
                 yield from stream.text_stream
+                final = stream.get_final_message()
+            metrics.update(
+                model=final.model,
+                input_tokens=final.usage.input_tokens,
+                output_tokens=final.usage.output_tokens,
+            )
 
     except (openai.APIError, anthropic.APIError) as exc:
         raise LLMServiceError(f"Error en el servicio LLM: {exc}") from exc
@@ -68,11 +95,18 @@ if prompt:
     with st.chat_message("assistant"):
         placeholder = st.empty()
         full_response = ""
+        metrics: dict = {}
+        t0 = time.perf_counter()
+        first_token_s = None
         try:
-            for chunk in stream_estimation(prompt):
+            for chunk in stream_estimation(prompt, metrics):
+                if first_token_s is None:
+                    first_token_s = time.perf_counter() - t0
                 full_response += chunk
                 placeholder.markdown(full_response + "▍")
             placeholder.markdown(full_response)
+            metrics.update(total_s=time.perf_counter() - t0, first_token_s=first_token_s)
+            st.session_state.last_metrics = metrics
         except LLMServiceError as exc:
             placeholder.markdown(full_response)
             st.error(f"No se pudo completar la estimación: {exc}")
@@ -81,3 +115,31 @@ if prompt:
 
     if full_response:
         st.session_state.messages.append({"role": "assistant", "content": full_response})
+
+# The sidebar is drawn at the end of the script so it already shows the metrics
+# of the call made in this same run.
+with st.sidebar:
+    st.header("Contexto CAG")
+
+    st.subheader("Última estimación")
+    last = st.session_state.get("last_metrics")
+    if last:
+        st.caption(f"Proveedor: **{last['provider']}** · Modelo: `{last['model']}`")
+        col_in, col_out = st.columns(2)
+        col_in.metric("Tokens entrada", last.get("input_tokens", "—"))
+        col_out.metric("Tokens salida", last.get("output_tokens", "—"))
+        col_total, col_first = st.columns(2)
+        col_total.metric("Tiempo total", f"{last['total_s']:.1f} s")
+        if last["first_token_s"] is not None:
+            col_first.metric("Primer token", f"{last['first_token_s']:.1f} s")
+    else:
+        st.caption("Todavía no hay ninguna estimación completada.")
+
+    with st.expander("System prompt activo"):
+        st.code(SYSTEM_PROMPT, language="markdown", wrap_lines=True)
+
+    with st.expander(f"Ejemplos inyectados ({len(CAG_EXAMPLES)})"):
+        for example in CAG_EXAMPLES:
+            st.markdown(f"#### {example.title}")
+            st.markdown(example.estimation_markdown)
+            st.divider()
