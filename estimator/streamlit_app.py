@@ -24,6 +24,12 @@ NUM_EXAMPLES = 3
 SYSTEM_PROMPT = build_system_prompt(num_examples=NUM_EXAMPLES)
 CAG_EXAMPLES = select_examples(NUM_EXAMPLES)
 
+# Both SDKs default to a 600 s timeout and 2 retries, so a stalled call could keep
+# the UI waiting for about 30 minutes. While streaming, the timeout also applies to
+# the wait between two chunks. Worst case here: 2 attempts of 60 s.
+LLM_TIMEOUT_S = 60.0
+LLM_MAX_RETRIES = 1
+
 # Stop reasons that mean the model hit the token limit: "length" (OpenAI)
 # and "max_tokens" (Anthropic).
 TRUNCATION_REASONS = {"length", "max_tokens"}
@@ -44,7 +50,11 @@ def stream_estimation(transcription: str, metrics: dict) -> Iterator[str]:
 
     try:
         if settings.LLM_PROVIDER == "openai":
-            client = openai.OpenAI(api_key=settings.OPENAI_API_KEY)
+            client = openai.OpenAI(
+                api_key=settings.OPENAI_API_KEY,
+                timeout=LLM_TIMEOUT_S,
+                max_retries=LLM_MAX_RETRIES,
+            )
             stream = client.chat.completions.create(
                 model=model,
                 messages=[
@@ -70,7 +80,11 @@ def stream_estimation(transcription: str, metrics: dict) -> Iterator[str]:
                 if content is not None:
                     yield content
         else:
-            client = anthropic.Anthropic(api_key=settings.ANTHROPIC_API_KEY)
+            client = anthropic.Anthropic(
+                api_key=settings.ANTHROPIC_API_KEY,
+                timeout=LLM_TIMEOUT_S,
+                max_retries=LLM_MAX_RETRIES,
+            )
             with client.messages.stream(
                 model=model,
                 max_tokens=DEFAULT_MAX_TOKENS,
