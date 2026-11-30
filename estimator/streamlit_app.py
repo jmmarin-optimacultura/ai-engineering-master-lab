@@ -24,6 +24,14 @@ NUM_EXAMPLES = 3
 SYSTEM_PROMPT = build_system_prompt(num_examples=NUM_EXAMPLES)
 CAG_EXAMPLES = select_examples(NUM_EXAMPLES)
 
+# Stop reasons that mean the model hit the token limit: "length" (OpenAI)
+# and "max_tokens" (Anthropic).
+TRUNCATION_REASONS = {"length", "max_tokens"}
+TRUNCATED_NOTE = (
+    "\n\n⚠️ **Estimación truncada:** el modelo alcanzó el límite de "
+    f"{DEFAULT_MAX_TOKENS} tokens y pueden faltar secciones (por ejemplo, los totales)."
+)
+
 
 def stream_estimation(transcription: str, metrics: dict) -> Iterator[str]:
     """Yield the estimation text chunk by chunk.
@@ -56,6 +64,8 @@ def stream_estimation(transcription: str, metrics: dict) -> Iterator[str]:
                 if not chunk.choices:
                     continue
                 metrics["model"] = chunk.model
+                if chunk.choices[0].finish_reason is not None:
+                    metrics["finish_reason"] = chunk.choices[0].finish_reason
                 content = chunk.choices[0].delta.content
                 if content is not None:
                     yield content
@@ -73,6 +83,7 @@ def stream_estimation(transcription: str, metrics: dict) -> Iterator[str]:
                 model=final.model,
                 input_tokens=final.usage.input_tokens,
                 output_tokens=final.usage.output_tokens,
+                finish_reason=final.stop_reason,
             )
 
     except (openai.APIError, anthropic.APIError) as exc:
@@ -107,6 +118,15 @@ if prompt:
             placeholder.markdown(full_response)
             metrics.update(total_s=time.perf_counter() - t0, first_token_s=first_token_s)
             st.session_state.last_metrics = metrics
+
+            if not full_response:
+                st.warning(
+                    "El modelo no devolvió texto. Prueba a enviar la transcripción de nuevo."
+                )
+            elif metrics.get("finish_reason") in TRUNCATION_REASONS:
+                # The note goes into the message itself so it stays in the history.
+                full_response += TRUNCATED_NOTE
+                placeholder.markdown(full_response)
         except LLMServiceError as exc:
             placeholder.markdown(full_response)
             st.error(f"No se pudo completar la estimación: {exc}")
@@ -132,6 +152,7 @@ with st.sidebar:
         col_total.metric("Tiempo total", f"{last['total_s']:.1f} s")
         if last["first_token_s"] is not None:
             col_first.metric("Primer token", f"{last['first_token_s']:.1f} s")
+        st.caption(f"Motivo de fin: `{last.get('finish_reason', '—')}`")
     else:
         st.caption("Todavía no hay ninguna estimación completada.")
 
