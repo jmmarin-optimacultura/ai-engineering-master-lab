@@ -38,7 +38,17 @@ def stream_estimation(transcription: str) -> Iterator[str]:
             if content is not None:
                 yield content
     else:
-        raise NotImplementedError
+        from anthropic import Anthropic
+
+        client = Anthropic(api_key=settings.ANTHROPIC_API_KEY)
+        with client.messages.stream(
+            model=model,
+            max_tokens=DEFAULT_MAX_TOKENS,
+            system=system_prompt,
+            messages=[{"role": "user", "content": transcription}],
+        ) as stream:
+            for text in stream.text_stream:
+                yield from stream.text_stream
 
 
 if "messages" not in st.session_state:
