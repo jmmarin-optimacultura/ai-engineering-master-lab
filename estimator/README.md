@@ -57,6 +57,26 @@ curl -X POST http://localhost:8000/api/v1/estimate \
   }'
 ```
 
+## Interfaz de chat (Streamlit)
+
+`streamlit_app.py` es una interfaz de chat para pegar una transcripcion de reunion y ver la estimacion generandose en streaming, sin curl ni Swagger.
+
+```bash
+cd estimator          # obligatorio: ver la nota de abajo
+uv sync
+# Configurar .env con tus API keys (mismo fichero que usa la API)
+uv run streamlit run streamlit_app.py
+```
+
+Se abre en [http://localhost:8501](http://localhost:8501).
+
+- **Lanzalo desde `estimator/`.** La app importa el paquete `app` y lee `.env` con una ruta relativa; desde otro directorio falla al importar o al cargar la configuracion.
+- **No necesita la API en marcha.** Llama al LLM directamente con el mismo system prompt que el endpoint `POST /api/v1/estimate`.
+- **Proveedor y modelo:** se eligen con `LLM_PROVIDER` y `LLM_MODEL` en `.env`. Si los cambias, reinicia Streamlit (Ctrl+C y volver a lanzarlo): la configuracion se carga una sola vez por proceso y recargar la pagina no basta.
+- **Configuracion invalida:** si falta la API key del proveedor elegido, la app muestra el error y no abre el chat.
+- **Cada mensaje se estima por separado:** el historial se muestra en pantalla, pero al modelo solo se le envia la ultima transcripcion. Recargar la pagina borra el historial.
+- **Barra lateral:** muestra el system prompt activo, los ejemplos CAG inyectados y las metricas de la ultima estimacion (modelo, tokens, tiempos y motivo de fin).
+
 ## Estructura del proyecto
 
 ```
@@ -74,6 +94,7 @@ estimator/
 │       └── examples.py     # Ejemplos de estimacion (contexto CAG)
 ├── tests/
 │   └── test_health.py      # Tests basicos
+├── streamlit_app.py        # Interfaz de chat con streaming (Streamlit)
 ├── Dockerfile              # Build multi-stage con uv
 ├── docker-compose.yml      # Configuracion para desarrollo local
 └── pyproject.toml          # Dependencias y configuracion
