@@ -1,4 +1,5 @@
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 import structlog
@@ -123,6 +124,19 @@ def build_system_prompt(
     return "\n\n".join(s for s in sections if s)
 
 
+def system_prompt_for(opts: GenerationOptions) -> str:
+    """Return the system prompt for a request with these options.
+
+    Shared by every entry point (endpoint, streaming, UI), so they all send the same prompt.
+    """
+    return build_system_prompt(
+        example_format=opts.example_format,
+        num_examples=opts.num_examples,
+        use_examples=opts.use_examples,
+        inline_cleaning=(opts.preprocessing == "inline_cleaning"),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Two-phase preprocessing (phase 1: requirement extraction)
 # ---------------------------------------------------------------------------
@@ -189,12 +203,7 @@ def generate_estimation(
         extracted_requirements, prep_usage = extract_requirements(transcription, opts)
         user_input = extracted_requirements
 
-    system_prompt = build_system_prompt(
-        example_format=opts.example_format,
-        num_examples=opts.num_examples,
-        use_examples=opts.use_examples,
-        inline_cleaning=(opts.preprocessing == "inline_cleaning"),
-    )
+    system_prompt = system_prompt_for(opts)
 
     model = opts.model or settings.LLM_MODEL
 
@@ -246,8 +255,134 @@ def generate_estimation(
 
 
 # ---------------------------------------------------------------------------
+# Streaming entrypoint
+# ---------------------------------------------------------------------------
+
+# Both SDKs default to a 600 s timeout and 2 retries, so a stalled call could keep
+# the caller waiting for about 30 minutes. While streaming, the timeout also applies
+# to the wait between two chunks. Worst case here: 2 attempts of 60 s.
+STREAM_TIMEOUT_S = 60.0
+STREAM_MAX_RETRIES = 1
+
+
+def stream_estimation(
+    transcription: str,
+    opts: GenerationOptions | None = None,
+    metrics: dict | None = None,
+) -> Iterator[str]:
+    """Yield the estimation text chunk by chunk as the LLM generates it.
+
+    Uses the same system prompt as generate_estimation for the same options. When the
+    stream ends, `metrics` holds the provider, model, token usage and finish_reason.
+    Provider errors are raised as LLMServiceError, also when they happen mid-stream.
+
+    Two-phase preprocessing and extended thinking are not supported while streaming.
+    """
+    opts = opts or GenerationOptions()
+    if opts.preprocessing == "two_phase":
+        raise ValueError("stream_estimation does not support preprocessing='two_phase'")
+    if opts.thinking_budget is not None:
+        raise ValueError("stream_estimation does not support thinking_budget")
+
+    metrics = metrics if metrics is not None else {}
+    settings = get_settings()
+    model = opts.model or settings.LLM_MODEL
+    system_prompt = system_prompt_for(opts)
+    metrics.update(provider=settings.LLM_PROVIDER, model=model)
+
+    log.info(
+        "streaming_estimation",
+        provider=settings.LLM_PROVIDER,
+        model=model,
+        preprocessing=opts.preprocessing,
+        max_tokens=opts.max_tokens,
+    )
+
+    if settings.LLM_PROVIDER == "openai":
+        yield from _stream_openai(system_prompt, transcription, model, opts.max_tokens, metrics)
+    else:
+        yield from _stream_anthropic(system_prompt, transcription, model, opts.max_tokens, metrics)
+
+    log.info("llm_stream_finished", **metrics)
+
+
+# ---------------------------------------------------------------------------
 # Provider wrappers
 # ---------------------------------------------------------------------------
+
+
+def _stream_openai(
+    system: str, user_message: str, model: str, max_tokens: int, metrics: dict
+) -> Iterator[str]:
+    """Stream a chat completion from OpenAI, filling `metrics` as chunks arrive."""
+    import openai
+
+    settings = get_settings()
+    client = openai.OpenAI(
+        api_key=settings.OPENAI_API_KEY,
+        timeout=STREAM_TIMEOUT_S,
+        max_retries=STREAM_MAX_RETRIES,
+    )
+    try:
+        stream = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user_message},
+            ],
+            max_tokens=max_tokens,
+            stream=True,
+            # Without this, OpenAI does not report token usage when streaming.
+            stream_options={"include_usage": True},
+        )
+        for chunk in stream:
+            # The final usage chunk arrives with an empty `choices` list.
+            if chunk.usage is not None:
+                metrics["input_tokens"] = chunk.usage.prompt_tokens
+                metrics["output_tokens"] = chunk.usage.completion_tokens
+            if not chunk.choices:
+                continue
+            metrics["model"] = chunk.model
+            if chunk.choices[0].finish_reason is not None:
+                metrics["finish_reason"] = chunk.choices[0].finish_reason
+            content = chunk.choices[0].delta.content
+            if content is not None:
+                yield content
+    except openai.APIError as exc:
+        log.error("llm_stream_failed", provider="openai", error=str(exc))
+        raise LLMServiceError(f"Error en el servicio LLM: {exc}") from exc
+
+
+def _stream_anthropic(
+    system: str, user_message: str, model: str, max_tokens: int, metrics: dict
+) -> Iterator[str]:
+    """Stream a message from Anthropic, filling `metrics` when the stream ends."""
+    import anthropic
+
+    settings = get_settings()
+    client = anthropic.Anthropic(
+        api_key=settings.ANTHROPIC_API_KEY,
+        timeout=STREAM_TIMEOUT_S,
+        max_retries=STREAM_MAX_RETRIES,
+    )
+    try:
+        with client.messages.stream(
+            model=model,
+            max_tokens=max_tokens,
+            system=system,
+            messages=[{"role": "user", "content": user_message}],
+        ) as stream:
+            yield from stream.text_stream
+            final = stream.get_final_message()
+    except anthropic.APIError as exc:
+        log.error("llm_stream_failed", provider="anthropic", error=str(exc))
+        raise LLMServiceError(f"Error en el servicio LLM: {exc}") from exc
+    metrics.update(
+        model=final.model,
+        input_tokens=final.usage.input_tokens,
+        output_tokens=final.usage.output_tokens,
+        finish_reason=final.stop_reason,
+    )
 
 
 def _call_openai(messages: list[dict], model: str, max_tokens: int) -> dict:

@@ -1,15 +1,17 @@
 import time
-from collections.abc import Iterator
 
-import anthropic
-import openai
 import streamlit as st
 from pydantic import ValidationError
 
 from app.config import get_settings
 from app.context.examples import select_examples
 from app.schemas.estimation import EstimationRequest
-from app.services.llm_service import DEFAULT_MAX_TOKENS, LLMServiceError, build_system_prompt
+from app.services.llm_service import (
+    GenerationOptions,
+    LLMServiceError,
+    stream_estimation,
+    system_prompt_for,
+)
 
 try:
     get_settings()
@@ -29,24 +31,18 @@ except ValidationError as exc:
 
 st.title("Estimador de proyectos de software")
 
-# Same defaults as the CAG endpoint. Built once so the sidebar shows exactly
-# the prompt and examples that are sent to the model.
-NUM_EXAMPLES = 3
-SYSTEM_PROMPT = build_system_prompt(num_examples=NUM_EXAMPLES)
-CAG_EXAMPLES = select_examples(NUM_EXAMPLES)
-
-# Both SDKs default to a 600 s timeout and 2 retries, so a stalled call could keep
-# the UI waiting for about 30 minutes. While streaming, the timeout also applies to
-# the wait between two chunks. Worst case here: 2 attempts of 60 s.
-LLM_TIMEOUT_S = 60.0
-LLM_MAX_RETRIES = 1
+# Default options, the same ones the CAG endpoint uses for a request without options.
+# The prompt is built from them once, so the sidebar shows exactly what the model receives.
+OPTS = GenerationOptions()
+SYSTEM_PROMPT = system_prompt_for(OPTS)
+CAG_EXAMPLES = select_examples(OPTS.num_examples) if OPTS.use_examples else []
 
 # Stop reasons that mean the model hit the token limit: "length" (OpenAI)
 # and "max_tokens" (Anthropic).
 TRUNCATION_REASONS = {"length", "max_tokens"}
 TRUNCATED_NOTE = (
     "\n\n⚠️ **Estimación truncada:** el modelo alcanzó el límite de "
-    f"{DEFAULT_MAX_TOKENS} tokens y pueden faltar secciones (por ejemplo, los totales)."
+    f"{OPTS.max_tokens} tokens y pueden faltar secciones (por ejemplo, los totales)."
 )
 
 # The endpoint has no upper bound, so the UI sets its own: about 25k tokens,
@@ -79,71 +75,6 @@ def validate_transcription(text: str) -> str | None:
     return None
 
 
-def stream_estimation(transcription: str, metrics: dict) -> Iterator[str]:
-    """Yield the estimation text chunk by chunk.
-
-    When the stream finishes, `metrics` holds the model and the token usage.
-    """
-    settings = get_settings()
-    model = settings.LLM_MODEL
-    metrics.update(provider=settings.LLM_PROVIDER, model=model)
-
-    try:
-        if settings.LLM_PROVIDER == "openai":
-            client = openai.OpenAI(
-                api_key=settings.OPENAI_API_KEY,
-                timeout=LLM_TIMEOUT_S,
-                max_retries=LLM_MAX_RETRIES,
-            )
-            stream = client.chat.completions.create(
-                model=model,
-                messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": transcription},
-                ],
-                max_tokens=DEFAULT_MAX_TOKENS,
-                stream=True,
-                # Without this, OpenAI does not report token usage when streaming.
-                stream_options={"include_usage": True},
-            )
-            for chunk in stream:
-                # The final usage chunk arrives with an empty `choices` list.
-                if chunk.usage is not None:
-                    metrics["input_tokens"] = chunk.usage.prompt_tokens
-                    metrics["output_tokens"] = chunk.usage.completion_tokens
-                if not chunk.choices:
-                    continue
-                metrics["model"] = chunk.model
-                if chunk.choices[0].finish_reason is not None:
-                    metrics["finish_reason"] = chunk.choices[0].finish_reason
-                content = chunk.choices[0].delta.content
-                if content is not None:
-                    yield content
-        else:
-            client = anthropic.Anthropic(
-                api_key=settings.ANTHROPIC_API_KEY,
-                timeout=LLM_TIMEOUT_S,
-                max_retries=LLM_MAX_RETRIES,
-            )
-            with client.messages.stream(
-                model=model,
-                max_tokens=DEFAULT_MAX_TOKENS,
-                system=SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": transcription}],
-            ) as stream:
-                yield from stream.text_stream
-                final = stream.get_final_message()
-            metrics.update(
-                model=final.model,
-                input_tokens=final.usage.input_tokens,
-                output_tokens=final.usage.output_tokens,
-                finish_reason=final.stop_reason,
-            )
-
-    except (openai.APIError, anthropic.APIError) as exc:
-        raise LLMServiceError(f"Error en el servicio LLM: {exc}") from exc
-
-
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
@@ -168,7 +99,7 @@ elif prompt:
         t0 = time.perf_counter()
         first_token_s = None
         try:
-            for chunk in stream_estimation(prompt, metrics):
+            for chunk in stream_estimation(prompt, OPTS, metrics):
                 if first_token_s is None:
                     first_token_s = time.perf_counter() - t0
                 full_response += chunk
