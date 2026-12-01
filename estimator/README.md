@@ -84,14 +84,20 @@ Desde `estimator/`:
 
 ```bash
 uv sync
+uv run pytest
+```
+
+Si no tienes `.env` (por ejemplo, en CI), pasa una clave ficticia:
+
+```bash
 LLM_PROVIDER=openai OPENAI_API_KEY=dummy-key uv run pytest
 ```
 
-Los tests no hacen llamadas reales al LLM ni necesitan una API key real. Usa siempre ese comando, no `uv run pytest` a secas:
+Los tests no hacen llamadas reales al LLM ni gastan tokens, sea cual sea el proveedor de tu `.env`:
 
-- **Por que se fuerza `LLM_PROVIDER=openai`:** los tests del endpoint (`test_estimate_endpoint.py`) solo simulan la llamada a OpenAI. Si tu `.env` tiene `LLM_PROVIDER=anthropic`, esos tests llamarian a la API real de Anthropic y gastarian tokens. Las variables de la linea de comandos tienen prioridad sobre `.env`.
-- **Por que `OPENAI_API_KEY=dummy-key`:** la configuracion exige una clave para el proveedor elegido. Una ficticia basta, porque la llamada esta simulada.
-- **Tests del streaming** (`test_stream_estimation.py`): usan clientes falsos de OpenAI y Anthropic y fijan el proveedor dentro del propio test, asi que no dependen de `.env`.
+- **Tests del endpoint** (`test_estimate_endpoint.py`): cada test se ejecuta dos veces, una con OpenAI y otra con Anthropic. Fijan el proveedor dentro del propio test y simulan la llamada a los dos.
+- **Tests del streaming** (`test_stream_estimation.py`): usan clientes falsos de OpenAI y Anthropic y tambien fijan el proveedor dentro del test.
+- **Por que hace falta una clave, aunque sea ficticia:** el health check (`test_health.py`) carga la configuracion real, y esta exige una clave para el proveedor elegido. Las variables de la linea de comandos tienen prioridad sobre `.env`.
 - **La interfaz Streamlit no tiene tests automaticos.** Para probarla, lanzala como se explica arriba.
 
 ## Estructura del proyecto
@@ -110,7 +116,7 @@ estimator/
 │   └── context/
 │       └── examples.py     # Ejemplos de estimacion (contexto CAG)
 ├── tests/                  # Ver la seccion "Tests"
-│   ├── test_estimate_endpoint.py  # Endpoint POST /api/v1/estimate
+│   ├── test_estimate_endpoint.py  # Endpoint POST /api/v1/estimate (OpenAI y Anthropic)
 │   ├── test_stream_estimation.py  # Streaming del LLM (OpenAI y Anthropic)
 │   ├── test_evaluation.py         # Evaluacion estructural de la estimacion
 │   ├── test_examples_format.py    # Formatos de los ejemplos CAG
