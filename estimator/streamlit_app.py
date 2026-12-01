@@ -14,7 +14,17 @@ from app.services.llm_service import DEFAULT_MAX_TOKENS, LLMServiceError, build_
 try:
     get_settings()
 except ValidationError as exc:
-    st.error(f"Error al cargar la configuración: {exc}")
+    # Show only the field and the message of each error. str(exc) would include
+    # input_value, which is the raw configuration and can contain the API keys.
+    problems = [
+        f"- `{'.'.join(map(str, error['loc'])) or 'configuración'}`: "
+        f"{error['msg'].removeprefix('Value error, ')}"
+        for error in exc.errors(include_input=False, include_url=False)
+    ]
+    st.error(
+        "La configuración de `.env` no es válida. Corrige lo siguiente y reinicia Streamlit:\n\n"
+        + "\n".join(problems)
+    )
     st.stop()
 
 st.title("Estimador de proyectos de software")
