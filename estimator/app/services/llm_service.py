@@ -358,6 +358,7 @@ def _stream_anthropic(
 ) -> Iterator[str]:
     """Stream a message from Anthropic, filling `metrics` when the stream ends."""
     import anthropic
+    import httpx2
 
     settings = get_settings()
     client = anthropic.Anthropic(
@@ -377,6 +378,20 @@ def _stream_anthropic(
     except anthropic.APIError as exc:
         log.error("llm_stream_failed", provider="anthropic", error=str(exc))
         raise LLMServiceError(f"Error en el servicio LLM: {exc}") from exc
+    # Unlike the OpenAI SDK, the Anthropic SDK does not wrap transport errors raised
+    # while reading the stream: a dropped connection or a read timeout mid-stream
+    # escapes as a raw httpx2 exception instead of an APIError.
+    except httpx2.TimeoutException as exc:
+        log.error("llm_stream_failed", provider="anthropic", error=repr(exc))
+        raise LLMServiceError(
+            f"Error en el servicio LLM: el proveedor dejó de responder durante más de "
+            f"{STREAM_TIMEOUT_S:.0f} s"
+        ) from exc
+    except httpx2.RequestError as exc:
+        log.error("llm_stream_failed", provider="anthropic", error=repr(exc))
+        raise LLMServiceError(
+            "Error en el servicio LLM: se perdió la conexión con el proveedor"
+        ) from exc
     metrics.update(
         model=final.model,
         input_tokens=final.usage.input_tokens,

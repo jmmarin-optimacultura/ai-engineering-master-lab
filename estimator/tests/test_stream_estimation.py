@@ -6,6 +6,7 @@ from types import SimpleNamespace as NS
 
 import anthropic
 import httpx
+import httpx2
 import openai
 import pytest
 
@@ -168,6 +169,33 @@ def test_anthropic_api_error_becomes_service_error(monkeypatch: pytest.MonkeyPat
 
     with pytest.raises(LLMServiceError, match="model not found"):
         list(stream_estimation("transcripción"))
+
+
+@pytest.mark.parametrize(
+    ("transport_error", "message"),
+    [
+        (httpx2.ReadTimeout("timed out"), "dejó de responder"),
+        (httpx2.RemoteProtocolError("peer closed connection"), "se perdió la conexión"),
+    ],
+)
+def test_anthropic_transport_error_mid_stream_becomes_service_error(
+    monkeypatch: pytest.MonkeyPatch, transport_error: Exception, message: str
+) -> None:
+    """The Anthropic SDK lets transport errors escape unwrapped while reading the stream."""
+    _use_provider(monkeypatch, "anthropic")
+
+    def texts():
+        yield "Texto parcial"
+        raise transport_error
+
+    _fake_anthropic(monkeypatch, texts())
+    received: list[str] = []
+
+    with pytest.raises(LLMServiceError, match=message):
+        for chunk in stream_estimation("transcripción"):
+            received.append(chunk)  # noqa: PERF402 - keep the chunks yielded before the error
+
+    assert received == ["Texto parcial"]
 
 
 @pytest.mark.parametrize(
