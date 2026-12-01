@@ -78,6 +78,22 @@ Se abre en [http://localhost:8501](http://localhost:8501).
 - **Cada mensaje se estima por separado:** el historial se muestra en pantalla, pero al modelo solo se le envia la ultima transcripcion. Recargar la pagina borra el historial.
 - **Barra lateral:** muestra el system prompt activo, los ejemplos CAG inyectados y las metricas de la ultima estimacion (modelo, tokens, tiempos y motivo de fin).
 
+## Tests
+
+Desde `estimator/`:
+
+```bash
+uv sync
+LLM_PROVIDER=openai OPENAI_API_KEY=dummy-key uv run pytest
+```
+
+Los tests no hacen llamadas reales al LLM ni necesitan una API key real. Usa siempre ese comando, no `uv run pytest` a secas:
+
+- **Por que se fuerza `LLM_PROVIDER=openai`:** los tests del endpoint (`test_estimate_endpoint.py`) solo simulan la llamada a OpenAI. Si tu `.env` tiene `LLM_PROVIDER=anthropic`, esos tests llamarian a la API real de Anthropic y gastarian tokens. Las variables de la linea de comandos tienen prioridad sobre `.env`.
+- **Por que `OPENAI_API_KEY=dummy-key`:** la configuracion exige una clave para el proveedor elegido. Una ficticia basta, porque la llamada esta simulada.
+- **Tests del streaming** (`test_stream_estimation.py`): usan clientes falsos de OpenAI y Anthropic y fijan el proveedor dentro del propio test, asi que no dependen de `.env`.
+- **La interfaz Streamlit no tiene tests automaticos.** Para probarla, lanzala como se explica arriba.
+
 ## Estructura del proyecto
 
 ```
@@ -93,8 +109,12 @@ estimator/
 │   │   └── estimation.py   # Modelos Pydantic (request/response)
 │   └── context/
 │       └── examples.py     # Ejemplos de estimacion (contexto CAG)
-├── tests/
-│   └── test_health.py      # Tests basicos
+├── tests/                  # Ver la seccion "Tests"
+│   ├── test_estimate_endpoint.py  # Endpoint POST /api/v1/estimate
+│   ├── test_stream_estimation.py  # Streaming del LLM (OpenAI y Anthropic)
+│   ├── test_evaluation.py         # Evaluacion estructural de la estimacion
+│   ├── test_examples_format.py    # Formatos de los ejemplos CAG
+│   └── test_health.py             # Health check
 ├── streamlit_app.py        # Interfaz de chat con streaming (Streamlit)
 ├── Dockerfile              # Build multi-stage con uv
 ├── docker-compose.yml      # Configuracion para desarrollo local
